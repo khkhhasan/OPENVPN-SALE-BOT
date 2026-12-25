@@ -1,8 +1,8 @@
 <h1 align="center">Account Sales Bot</h1>
 
 <p align="center">
-  <a href="https://github.com/khkhhasan/openvpn-sale-bot/actions/workflows/ci.yml"><img src="https://github.com/khkhhasan/openvpn-sale-bot/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="https://github.com/khkhhasan/openvpn-sale-bot/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
+  <a href="https://github.com/khkhhasan/OPENVPN-SALE-BOT/actions/workflows/ci.yml"><img src="https://github.com/khkhhasan/OPENVPN-SALE-BOT/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/khkhhasan/OPENVPN-SALE-BOT/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/version-1.6.0-blue.svg" alt="Version 1.6.0">
   <img src="https://img.shields.io/badge/python-3.10+-blue.svg" alt="Python 3.10+">
 </p>
@@ -95,7 +95,7 @@ sudo apt install -y curl ca-certificates
 <div dir="ltr" align="left">
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/khkhhasan/openvpn-sale-bot/main/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/khkhhasan/OPENVPN-SALE-BOT/main/install.sh | sudo bash
 ```
 
 </div>

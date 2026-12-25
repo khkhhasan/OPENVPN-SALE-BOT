@@ -3,7 +3,7 @@ set -Eeuo pipefail
 
 SERVICE_NAME="account-sales-bot"
 SERVICE_USER="accountbot"
-DEFAULT_REPOSITORY_URL="https://github.com/khkhhasan/openvpn-sale-bot.git"
+DEFAULT_REPOSITORY_URL="https://github.com/khkhhasan/OPENVPN-SALE-BOT.git"
 REPOSITORY_URL="${ACCOUNT_SALES_BOT_REPOSITORY_URL:-$DEFAULT_REPOSITORY_URL}"
 REPOSITORY_REF="${ACCOUNT_SALES_BOT_REPOSITORY_REF:-main}"
 INSTALL_DIR="${ACCOUNT_SALES_BOT_INSTALL_DIR:-/opt/account-sales-bot}"
