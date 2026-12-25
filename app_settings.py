@@ -384,10 +384,19 @@ class RuntimeSettingsRegistry:
         _second_admin = _second_admin_id_cached()
         if _second_admin > 0 and _second_admin not in effective:
             effective = effective + (_second_admin,)
+        # Sales role: payment-only admins from SALES_ADMIN_TG_IDS (ENV-driven,
+        # like root ADMIN_IDS — not business data stored in SQLite). Any ID
+        # already in the admin set (root or second admin) is excluded so the
+        # sales list never duplicates a full admin.
+        sales_ids = tuple(
+            int(x) for x in (config.SALES_ADMIN_IDS or ())
+            if int(x) > 0 and int(x) not in effective
+        )
         values.update({
             "root_admin_id": int(root_admin_id or 0),
             "dynamic_admin_ids": (),
             "effective_admin_ids": effective,
+            "sales_admin_ids": sales_ids,
             "reseller_records": reseller_records,
             "reseller_by_tg_id": reseller_by_tg_id,
             "xui_inbound_records": inbound_records,
@@ -512,6 +521,27 @@ def root_admin_id() -> int:
 
 def is_admin(tg_id: int) -> bool:
     return APP_SETTINGS.is_admin(tg_id)
+
+
+def sales_admin_ids() -> tuple[int, ...]:
+    return tuple(APP_SETTINGS.get("sales_admin_ids", ()))
+
+
+def is_sales_admin(tg_id: int) -> bool:
+    try:
+        value = int(tg_id)
+    except Exception:
+        return False
+    return value in APP_SETTINGS.get("sales_admin_ids", ())
+
+
+def is_payment_admin(tg_id: int) -> bool:
+    """Payment-relevant admin: root/second admins or sales role."""
+    try:
+        value = int(tg_id)
+    except Exception:
+        return False
+    return APP_SETTINGS.is_admin(value) or value in APP_SETTINGS.get("sales_admin_ids", ())
 
 
 def update_setting(key: str, value, *, admin_tg_id: int = 0) -> Mapping:

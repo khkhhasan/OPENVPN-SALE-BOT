@@ -44,14 +44,17 @@ from app_settings import (
     charge_reseller_order, delete_inbound, edit_reseller,
     effective_admin_ids, get_setting as get_app_setting,
     inbound_records, is_admin as runtime_is_admin, normalize_setting,
+    is_payment_admin as runtime_is_payment_admin,
     is_reseller, remove_reseller, rename_inbound, reseller_record,
     reseller_records, root_admin_id, update_setting,
+    sales_admin_ids as runtime_sales_ids,
     enabled_sales_services, service_sales_enabled, set_service_sales_enabled,
     enabled_payment_gateways, payment_gateway_enabled, set_payment_gateway_enabled,
     referral_enabled, wallet_enabled, set_referral_enabled, set_wallet_enabled,
     initialize_runtime_settings,
 )
 import discount_codes
+import promo as promo_module
 from account_notifications import classify_openvpn_status, classify_v2ray_status
 import plans as plans_module
 from plans import (
@@ -633,6 +636,14 @@ def is_admin(uid: int) -> bool:
     return runtime_is_admin(uid)
 
 
+def is_sales_admin(uid: int) -> bool:
+    return runtime_is_payment_admin(uid) and not is_admin(uid)
+
+
+def is_payment_admin(uid: int) -> bool:
+    return runtime_is_payment_admin(uid)
+
+
 def _maintenance_blocks_callback(data: str) -> bool:
     parts = str(data or "").split("|")
     if not parts:
@@ -719,11 +730,31 @@ def _gb_text(plan: dict, compact: bool = False) -> str:
     return f"{gb}GB" if compact else f"{gb:,} GB"
 
 
+def _active_promo_percent(service: str, key: str) -> int:
+    """Sync read of the ad-hoc promo percent for a plan (0 when none/invalid)."""
+    try:
+        row = promo_module.active_promo(service, str(key or ""))
+        return int(row.get("percent") or 0) if row else 0
+    except Exception:
+        return 0
+
+
+def _plan_price_label(plan: dict, service: str = "openvpn", plan_key: str = "") -> str:
+    """Price shown to buyers/admins: effective price (promo applied) when a promo is live."""
+    base = int(plan.get("price_toman") or 0)
+    pct = _active_promo_percent(service, plan_key) if plan_key else 0
+    if pct:
+        effective = max(base - (base * pct) // 100, 0)
+        return f"{effective:,} تومان ({pct}٪ تخفیف)"
+    return f"{base:,} تومان"
+
+
 def plan_text(key: str, service: str = "openvpn") -> str:
     p = plans_for(service)[key]
+    label = _plan_price_label(p, service, str(key or ""))
     if int(p.get("gb") or 0) >= 1_000_000:
-        return f"{_gb_text(p)} - {_plan_duration_text(p)} - {p['price_toman']:,} تومان"
-    return f"{_vol_phrase(p)} - {_plan_duration_text(p)} - {p['price_toman']:,} تومان"
+        return f"{_gb_text(p)} - {_plan_duration_text(p)} - {label}"
+    return f"{_vol_phrase(p)} - {_plan_duration_text(p)} - {label}"
 
 
 async def main_menu_keyboard(tg_id: int):
@@ -741,7 +772,7 @@ async def main_menu_keyboard(tg_id: int):
         rows.append([InlineKeyboardButton("💰 کیف پول", callback_data="menu|wallet")])
     if referral_enabled() and not reseller and await completed_purchase_for_menu(tg_id):
         rows.append([InlineKeyboardButton("🎁 دعوت دوستان و دریافت اکانت با تخفیف", callback_data="menu|referral")])
-    if is_admin(tg_id):
+    if is_payment_admin(tg_id):
         rows.append([InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin_tools")])
     return InlineKeyboardMarkup(rows)
 
@@ -1130,7 +1161,8 @@ def renewal_rows(tg_id: int, service: str, identifier: str) -> list:
     _key, plan = _same_plan(service, account)
     if not plan:
         return []
-    price = "" if is_admin(tg_id) or is_reseller(tg_id) else f" — {int(plan['price_toman']):,} تومان"
+    label = _plan_price_label(plan, service, _key)
+    price = "" if is_admin(tg_id) or is_reseller(tg_id) else f" — {label}"
     rows = [[InlineKeyboardButton(
         f"⚡ تمدید همین بسته{price}",
         callback_data=f"rnw|{service}|{account_ref(identifier)}|{int(time.time())}",
@@ -1416,7 +1448,7 @@ def admin_transactions_keyboard(page: int, total: int, page_size: int = 5):
 
 
 async def show_admin_transactions(message, admin_tg_id: int, page: int = 0):
-    if not is_admin(admin_tg_id):
+    if not is_payment_admin(admin_tg_id):
         return
     page = max(int(page or 0), 0)
     page_size = 5
@@ -1629,6 +1661,31 @@ def admin_tools_keyboard(_maintenance: bool | None = None):
     ])
 
 
+async def show_sales_admin_menu(message, admin_tg_id: int):
+    """Payment-only entry point for sales-role admins (no config/users/plans)."""
+    if not is_payment_admin(admin_tg_id):
+        return
+    stats = await run_blocking(database_stats, check_integrity=False)
+    counts = stats.get("counts") or {}
+    pending = int(counts.get("pending_payments", 0))
+    card_waiting = int(stats.get("card_transfer_waiting") or 0)
+    text = admin_rtl_text(
+        "🧾 <b>پنل فروش</b>\n\n"
+        "نقش فروشنده: فقط پرداخت‌ها و رسیدها.\n\n"
+        f"🧾 رسیدهای نیازمند بررسی: <b>{card_waiting:,}</b>\n"
+        f"⏳ سفارش‌های در انتظار: <b>{pending:,}</b>"
+    )
+    await message.edit_text(
+        text, parse_mode="HTML",
+        reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("🧾 رسیدهای کارت به کارت", callback_data="admin_card_requests|0")],
+            [InlineKeyboardButton("⏳ سفارش‌های در انتظار", callback_data="admin_pending|0")],
+            [InlineKeyboardButton("✅ تراکنش‌های موفق", callback_data="admin_tx|0")],
+            [InlineKeyboardButton("🔙 منوی اصلی", callback_data="home")],
+        ]),
+    )
+
+
 async def show_admin_tools(message, admin_tg_id: int):
     if not is_admin(admin_tg_id):
         return
@@ -1692,7 +1749,7 @@ async def show_admin_users_menu(message, admin_tg_id: int):
 
 
 def admin_payments_menu_keyboard(
-    pending_count: int = 0, incomplete_count: int = 0, card_waiting: int = 0
+    pending_count: int = 0, incomplete_count: int = 0, card_waiting: int = 0, sales: bool = False
 ):
     rows = [
         [InlineKeyboardButton(
@@ -1700,20 +1757,22 @@ def admin_payments_menu_keyboard(
         )],
         [InlineKeyboardButton(f"⏳ سفارش‌های در انتظار ({pending_count})", callback_data="admin_pending|0")],
     ]
-    if incomplete_count:
+    if not sales and incomplete_count:
         rows.append([InlineKeyboardButton(f"⚠️ تحویل‌های ناقص ({incomplete_count})", callback_data="admin_fulfillments")])
+    if not sales:
+        rows.append([InlineKeyboardButton("🧹 پاکسازی سفارش‌ها", callback_data="admin_cleanup")])
+        rows.append([InlineKeyboardButton("📊 گزارش‌ها", callback_data="admin_reports_menu")])
     rows.extend([
         [InlineKeyboardButton("✅ تراکنش‌های موفق", callback_data="admin_tx|0")],
-        [InlineKeyboardButton("🧹 پاکسازی سفارش‌ها", callback_data="admin_cleanup")],
-        [InlineKeyboardButton("📊 گزارش‌ها", callback_data="admin_reports_menu")],
         [InlineKeyboardButton("🔙 بازگشت", callback_data="admin_tools")],
     ])
     return InlineKeyboardMarkup(rows)
 
 
 async def show_admin_payments_menu(message, admin_tg_id: int):
-    if not is_admin(admin_tg_id):
+    if not is_payment_admin(admin_tg_id):
         return
+    sales = is_sales_admin(admin_tg_id)
     stats = await run_blocking(database_stats, check_integrity=False)
     counts = stats.get("counts") or {}
     pending = int(counts.get("pending_payments", 0))
@@ -1723,10 +1782,10 @@ async def show_admin_payments_menu(message, admin_tg_id: int):
         admin_rtl_text("🧾 <b>سفارش‌ها و پرداخت‌ها</b>\n\n"
         f"✅ تراکنش‌های موفق: <b>{int(counts.get('transactions', 0)):,}</b>\n"
         f"⏳ سفارش‌های در انتظار: <b>{pending:,}</b>\n"
-        f"🧾 رسیدهای نیازمند بررسی: <b>{card_waiting:,}</b>\n"
-        f"⚠️ تحویل‌های ناقص: <b>{incomplete:,}</b>"),
+        f"🧾 رسیدهای نیازمند بررسی: <b>{card_waiting:,}</b>"
+        + ("" if sales else f"\n⚠️ تحویل‌های ناقص: <b>{incomplete:,}</b>")),
         parse_mode="HTML",
-        reply_markup=admin_payments_menu_keyboard(pending, incomplete, card_waiting),
+        reply_markup=admin_payments_menu_keyboard(pending, incomplete, card_waiting, sales=sales),
     )
 
 
@@ -1770,7 +1829,7 @@ async def show_admin_cleanup_confirm(message, admin_tg_id: int, kind: str):
         return
     extra = {
         "pending": "رسیدهای بدون ارسال به «لغوشده» تغییر می‌کنند و سفارش‌ها از لیست حذف می‌شوند.",
-        "receipts": "رسیدها «رد» می‌شوند (به کاربر پیام داده نمی‌شود) و پرداخت‌های Pending مربوط حذف می‌شود.",
+        "receipts": "رسیدها «رد» می‌شوند و به کاربر پیام ارسال می‌شود؛ پرداخت‌های Pending مربوط حذف می‌شود.",
         "fulfillments": (
             "ردیف تحویل ناقص حذف می‌شود. اگر اکانت قبلاً روی پنل ساخته شده باشد، "
             "ربات دیگر آن را پیگیری نمی‌کند و باید دستی بررسی شود."
@@ -1789,7 +1848,7 @@ async def show_admin_cleanup_confirm(message, admin_tg_id: int, kind: str):
     )
 
 
-async def run_admin_cleanup(message, admin_tg_id: int, kind: str):
+async def run_admin_cleanup(context, message, admin_tg_id: int, kind: str):
     if not is_admin(admin_tg_id) or kind not in _CLEANUP_LABELS:
         return
     try:
@@ -1802,6 +1861,22 @@ async def run_admin_cleanup(message, admin_tg_id: int, kind: str):
     _, label = _CLEANUP_LABELS[kind]
     skipped = int(result.get("skipped") or 0)
     notice = f"✅ {label}: <b>{int(result.get('deleted') or 0)}</b> مورد پاکسازی شد."
+
+    # Rejected/cancelled card-transfer requests must notify their users,
+    # exactly like the manual reject path. Failure to notify never blocks cleanup.
+    recipients = result.get("recipients") or []
+    notified = 0
+    for row in recipients:
+        tg_id = int(row.get("tg_id") or 0)
+        request_id = int(row.get("request_id") or 0)
+        if not tg_id or not request_id:
+            continue
+        if await _notify_card_rejection(
+            context, tg_id, "پاکسازی گروهی در پنل مدیریت", request_id=request_id
+        ):
+            notified += 1
+    if notified:
+        notice += f"\n✉️ به {notified} کاربر پیام ارسال شد."
     if skipped:
         notice += f"\n🛡 {skipped} مورد به‌دلیل مبلغ کیف پول/زرین‌پال دست‌نخورده ماند."
     await show_admin_cleanup(message, admin_tg_id, notice)
@@ -2025,6 +2100,7 @@ async def show_admin_marketing_menu(message, admin_tg_id: int):
         reply_markup=InlineKeyboardMarkup([
             [InlineKeyboardButton("🎁 تنظیمات معرفی", callback_data="admin_referral_settings")],
             [InlineKeyboardButton("🏷 کدهای تخفیف", callback_data="admin_dc|list|0")],
+            [InlineKeyboardButton("🏷 تخفیف تبلیغاتی (خودکار)", callback_data="admin_promo|list")],
             [InlineKeyboardButton("🎁 کدهای هدیه و کارت هدیه", callback_data="gc|list|0")],
             [InlineKeyboardButton("💌 بازگشت مشتری", callback_data="wba|menu")],
             [InlineKeyboardButton("💰 تنظیمات کیف پول", callback_data="admin_wallet_settings")],
@@ -2868,7 +2944,7 @@ def _admin_plan_list_keyboard(service: str | int, page: int | None = None, page_
     for key in keys[start:start + page_size]:
         plan = registry[key]
         rows.append([InlineKeyboardButton(
-            f"📦 {_gb_text(plan, True)} | {_plan_duration_text(plan)} | {int(plan['price_toman']):,}"[:64],
+            f"📦 {_gb_text(plan, True)} | {_plan_duration_text(plan)} | {_plan_price_label(plan, service, key)}"[:64],
             callback_data=f"admin_plan_view|{service}|{admin_plan_ref(key, service)}",
         )])
     nav = []
@@ -2988,12 +3064,22 @@ async def show_admin_plan_detail(
             reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 بسته‌ها", callback_data=f"admin_plans_service|{service}|0")]]),
         )
         return
+    base = int(plan["price_toman"])
+    pct = _active_promo_percent(service, str(plan_key))
+    promo_line = ""
+    if pct:
+        effective = max(base - (base * pct) // 100, 0)
+        promo_line = (
+            f"\n🏷 تخفیف تبلیغاتی: <b>{pct}٪</b> — قیمت نهایی: <b>{effective:,} تومان</b>"
+            " (قیمت درج‌شده: " + f"{base:,} تومان" + ")"
+        )
     await message.edit_text(
         f"📦 <b>مشخصات بسته {SERVICE_LABEL[service]}</b>\n\n"
         f"حجم: <b>{_gb_text(plan)}</b>\n"
         f"مدت: <b>{html.escape(_plan_duration_text(plan))}</b>"
         + (f" — {int(plan['days'])} روز" if int(plan.get("months") or 0) > 0 else "") + "\n"
-        f"قیمت: <b>{int(plan['price_toman']):,} تومان</b>"
+        f"قیمت: <b>{base:,} تومان</b>"
+        + promo_line
         + (f"\nپکیج MikroTik: <code>{html.escape(str(plan['openvpn_profile']))}</code>" if service == "openvpn" else ""),
         parse_mode="HTML",
         reply_markup=InlineKeyboardMarkup([
@@ -3127,6 +3213,165 @@ async def _dc_new_ask(message, context, step: str, *, edit: bool):
         await message.reply_text(text, parse_mode="HTML", reply_markup=markup)
 
 
+# ─── Ad-hoc per-plan promotions (automatic, no code) ─────────────────────
+
+
+def _promo_plan_icon(service: str) -> str:
+    if service == "openvpn":
+        return "🔵"
+    if service == "v2ray":
+        return "🟣"
+    return "🏷"
+
+
+def _promo_plan_ref(service: str, plan_key: str) -> str:
+    return admin_plan_ref(plan_key, service)
+
+
+def _promo_status_mark(promo_row) -> str:
+    if not promo_row:
+        return "—"
+    if promo_row.get("expired"):
+        return "⛔"
+    return "✅"
+
+
+async def show_admin_promo_list(message, admin_tg_id: int):
+    if not is_admin(admin_tg_id):
+        return
+    promos = await run_blocking(promo_module.list_all_promos)
+    active_n = sum(1 for p in promos if not p.get("expired"))
+    expired_n = len(promos) - active_n
+    keyboard = []
+    for p in promos:
+        service = str(p.get("service") or "")
+        plan_key = str(p.get("plan_key") or "")
+        mark = _promo_status_mark(p)
+        keyboard.append([InlineKeyboardButton(
+            f"{_promo_plan_icon(service)} {plan_key} | {int(p.get('percent') or 0)}٪ {mark}"[:64],
+            callback_data=f"admin_promo|view|{service}|{_promo_plan_ref(service, plan_key)}",
+        )])
+    keyboard.append([InlineKeyboardButton("➕ افزودن تخفیف تبلیغاتی", callback_data="admin_promo|plans|openvpn")])
+    keyboard.append([InlineKeyboardButton("➕ افزودن — بسته V2Ray", callback_data="admin_promo|plans|v2ray")])
+    keyboard.append([InlineKeyboardButton("🔙 بازگشت", callback_data="admin_marketing_menu")])
+    text = admin_rtl_text(
+        "🏷 <b>تخفیف تبلیغاتی</b>\n\n"
+        f"فعال: <b>{active_n}</b>\nمنقضی‌شده: <b>{expired_n}</b>\n\n"
+        "تخفیف‌های تبلیغاتی به‌طور خودکار برای خرید بسته اعمال می‌شوند (بدون نیاز به کد)."
+    )
+    if getattr(message, "text", None) is None:
+        await message.reply_text(text, parse_mode="HTML", reply_markup=InlineKeyboardMarkup(keyboard))
+    else:
+        await message.edit_text(text, parse_mode="HTML", reply_markup=InlineKeyboardMarkup(keyboard))
+
+
+async def show_admin_promo_plans(message, admin_tg_id: int, service: str):
+    if not is_admin(admin_tg_id):
+        return
+    service = str(service or "openvpn")
+    registry = plans_for(service)
+    promos_by_key = {}
+    try:
+        for p in await run_blocking(promo_module.list_all_promos):
+            if str(p.get("service") or "") == service:
+                promos_by_key[str(p.get("plan_key") or "")] = p
+    except Exception:
+        promos_by_key = {}
+    keyboard = []
+    for plan_key, plan in registry.items():
+        promo_row = promos_by_key.get(str(plan_key))
+        mark = _promo_status_mark(promo_row)
+        pct = f" | {int(promo_row['percent'])}٪" if promo_row else ""
+        keyboard.append([InlineKeyboardButton(
+            f"{_promo_plan_icon(service)} {plan_key} | {int(plan.get('price_toman') or 0):,}{pct} {mark}"[:64],
+            callback_data=f"admin_promo|view|{service}|{_promo_plan_ref(service, str(plan_key))}",
+        )])
+    keyboard.append([InlineKeyboardButton("🔙 بازگشت", callback_data="admin_promo|list")])
+    text = admin_rtl_text(
+        f"🏷 <b>تخفیف تبلیغاتی — {SERVICE_LABEL.get(service, service)}</b>\n\n"
+        "بسته‌ای را انتخاب کنید که تخفیف برای آن اعمال شود:"
+    )
+    if getattr(message, "text", None) is None:
+        await message.reply_text(text, parse_mode="HTML", reply_markup=InlineKeyboardMarkup(keyboard))
+    else:
+        await message.edit_text(text, parse_mode="HTML", reply_markup=InlineKeyboardMarkup(keyboard))
+
+
+async def show_admin_promo_detail(message, admin_tg_id: int, service: str, plan_ref: str):
+    if not is_admin(admin_tg_id):
+        return
+    try:
+        plan_key = _resolve_admin_plan_ref(service, str(plan_ref or ""))
+    except Exception:
+        plan_key = ""
+    registry = plans_for(service)
+    plan = registry.get(plan_key)
+    if not plan:
+        await show_admin_promo_plans(message, admin_tg_id, service)
+        return
+    row = await run_blocking(promo_module.get_promo, service, plan_key)
+    base = int(plan.get("price_toman") or 0)
+    if row and not row.get("expired"):
+        pct = int(row.get("percent") or 0)
+        effective = promo_module.effective_price_toman(plan, pct)
+        text = admin_rtl_text(
+            "🏷 <b>تخفیف تبلیغاتی</b>\n\n"
+            f"بسته: <b>{html.escape(plan_key)}</b> ({SERVICE_LABEL.get(service, service)})\n"
+            f"قیمت اصلی: <b>{base:,} تومان</b>\n"
+            f"تخفیف: <b>{pct}٪</b> (-{(base - effective):,} تومان)\n"
+            f"قیمت نهایی: <b>{effective:,} تومان</b>\n"
+            f"انقضا: <b>{html.escape(discount_codes.format_expiry(row.get('expires_at')))}</b>\n"
+            f"وضعیت: <b>✅ فعال</b>"
+        )
+        clear_label = "🗑 حذف تخفیف"
+    elif row:
+        pct = int(row.get("percent") or 0)
+        text = admin_rtl_text(
+            "🏷 <b>تخفیف تبلیغاتی</b>\n\n"
+            f"بسته: <b>{html.escape(plan_key)}</b> ({SERVICE_LABEL.get(service, service)})\n"
+            f"قیمت اصلی: <b>{base:,} تومان</b>\n"
+            f"تخفیف: <b>{pct}٪</b>\n"
+            f"انقضا: <b>{html.escape(discount_codes.format_expiry(row.get('expires_at')))}</b>\n"
+            f"وضعیت: <b>⛔ منقضی‌شده — اعمال نمی‌شود</b>"
+        )
+        clear_label = "🗑 حذف تخفیف منقضی"
+    else:
+        text = admin_rtl_text(
+            "🏷 <b>تخفیف تبلیغاتی</b>\n\n"
+            f"بسته: <b>{html.escape(plan_key)}</b> ({SERVICE_LABEL.get(service, service)})\n"
+            f"قیمت اصلی: <b>{base:,} تومان</b>\n\n"
+            "❗️ این بسته هنوز تخفیف تبلیغاتی ندارد."
+        )
+        clear_label = "🗑 حذف تخفیف"
+    markup = InlineKeyboardMarkup([
+        [InlineKeyboardButton("✏️ تنظیم / ویرایش", callback_data=f"admin_promo|set|{service}|{_promo_plan_ref(service, plan_key)}")],
+        [InlineKeyboardButton(clear_label, callback_data=f"admin_promo|clear|{service}|{_promo_plan_ref(service, plan_key)}")],
+        [InlineKeyboardButton("🔙 بازگشت", callback_data=f"admin_promo|plans|{service}")],
+    ])
+    if getattr(message, "text", None) is None:
+        await message.reply_text(text, parse_mode="HTML", reply_markup=markup)
+    else:
+        await message.edit_text(text, parse_mode="HTML", reply_markup=markup)
+
+
+async def _promo_set_prompt(message, context, service: str, plan_ref: str):
+    try:
+        plan_key = _resolve_admin_plan_ref(service, str(plan_ref or ""))
+    except Exception:
+        plan_key = ""
+    context.user_data["awaiting"] = {"kind": "admin_promo_percent", "service": service, "plan_key": plan_key}
+    await message.edit_text(
+        admin_rtl_text(
+            "🏷 <b>تخفیف تبلیغاتی</b>\n\n"
+            f"بسته: <b>{html.escape(plan_key)}</b>\n\n"
+            "درصد تخفیف را ارسال کنید (عدد بین 1 تا 100):"
+        ),
+        parse_mode="HTML",
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 انصراف", callback_data=f"admin_promo|view|{service}|{plan_ref}")]]),
+    )
+
+
+
 async def show_admin_referral_settings(message, admin_tg_id: int):
     if not is_admin(admin_tg_id):
         return
@@ -3206,7 +3451,7 @@ def admin_pending_keyboard(rows: list[dict], *, page: int, total: int, page_size
 
 
 async def show_admin_pending_payments(message, admin_tg_id: int, page: int = 0):
-    if not is_admin(admin_tg_id):
+    if not is_payment_admin(admin_tg_id):
         return
     page = max(int(page or 0), 0)
     size = 6
@@ -3234,7 +3479,7 @@ async def show_admin_pending_payments(message, admin_tg_id: int, page: int = 0):
 
 
 async def show_admin_pending_detail(message, admin_tg_id: int, pending_id: int):
-    if not is_admin(admin_tg_id):
+    if not is_payment_admin(admin_tg_id):
         return
     item = await run_blocking(get_admin_pending_payment_by_id, pending_id)
     if not item:
@@ -3261,7 +3506,9 @@ async def show_admin_pending_detail(message, admin_tg_id: int, pending_id: int):
         f"سن سفارش: <b>{_human_duration(age)}</b>\n"
         f"Authority: <code>{html.escape(authority)}</code>"
     )
-    rows = [[InlineKeyboardButton("👤 مشاهده کاربر", callback_data=f"admin_user|{int(item.get('tg_id') or 0)}")]]
+    rows = []
+    if is_admin(admin_tg_id):
+        rows.append([InlineKeyboardButton("👤 مشاهده کاربر", callback_data=f"admin_user|{int(item.get('tg_id') or 0)}")])
     if payment_kind == "card_transfer":
         request_id = int(payload.get("card_request_id") or 0)
         if request_id:
@@ -3270,7 +3517,8 @@ async def show_admin_pending_detail(message, admin_tg_id: int, pending_id: int):
             )])
     elif payment_kind not in {"wallet", "admin", "owner", "reseller_debt", "preflight"} and amount_rial > 0 and authority:
         rows.append([InlineKeyboardButton("🔄 بررسی وضعیت زرین‌پال", callback_data=f"admin_pending_verify|{pending_id}")])
-        rows.append([InlineKeyboardButton("🗑 آزادسازی در صورت پرداخت‌نشده", callback_data=f"admin_pending_cancel|{pending_id}")])
+        if is_admin(admin_tg_id):
+            rows.append([InlineKeyboardButton("🗑 آزادسازی در صورت پرداخت‌نشده", callback_data=f"admin_pending_cancel|{pending_id}")])
     rows.append([InlineKeyboardButton("🔙 Pendingها", callback_data="admin_pending|0")])
     await message.edit_text(text, parse_mode="HTML", reply_markup=InlineKeyboardMarkup(rows))
 
@@ -3307,7 +3555,7 @@ def _card_transfer_admin_text(request: dict, *, include_receipt: bool = True) ->
     return text
 
 
-def _card_transfer_admin_markup(request: dict, *, back: str = "admin_card_requests|0"):
+def _card_transfer_admin_markup(request: dict, *, back: str = "admin_card_requests|0", show_user: bool = True):
     request_id = int(request.get("id") or 0)
     status = str(request.get("status") or "")
     rows = []
@@ -3322,15 +3570,16 @@ def _card_transfer_admin_markup(request: dict, *, back: str = "admin_card_reques
         )])
     if str(request.get("receipt_kind") or "") in {"photo", "document"}:
         rows.append([InlineKeyboardButton("🖼 نمایش رسید", callback_data=f"cardadm|receipt|{request_id}")])
-    rows.extend([
-        [InlineKeyboardButton("👤 مشاهده کاربر", callback_data=f"admin_user|{int(request.get('tg_id') or 0)}")],
-        [InlineKeyboardButton("🔙 رسیدهای کارت به کارت", callback_data=back)],
-    ])
+    rows_ext = []
+    if show_user:
+        rows_ext.append([InlineKeyboardButton("👤 مشاهده کاربر", callback_data=f"admin_user|{int(request.get('tg_id') or 0)}")])
+    rows_ext.append([InlineKeyboardButton("🔙 رسیدهای کارت به کارت", callback_data=back)])
+    rows.extend(rows_ext)
     return InlineKeyboardMarkup(rows)
 
 
 async def show_admin_card_requests(message, admin_tg_id: int, page: int = 0):
-    if not is_admin(admin_tg_id):
+    if not is_payment_admin(admin_tg_id):
         return
     page = max(int(page or 0), 0)
     size = 6
@@ -3376,7 +3625,7 @@ async def show_admin_card_requests(message, admin_tg_id: int, page: int = 0):
 
 
 async def show_admin_card_request_detail(message, admin_tg_id: int, request_id: int):
-    if not is_admin(admin_tg_id):
+    if not is_payment_admin(admin_tg_id):
         return
     request = await run_blocking(get_card_transfer_request, request_id)
     if not request:
@@ -3387,24 +3636,25 @@ async def show_admin_card_request_detail(message, admin_tg_id: int, request_id: 
             )]]),
         )
         return
+    show_user = is_admin(admin_tg_id)
     if getattr(message, "text", None) is None:
         await message.reply_text(
             _card_transfer_admin_text(request), parse_mode="HTML",
-            reply_markup=_card_transfer_admin_markup(request),
+            reply_markup=_card_transfer_admin_markup(request, show_user=show_user),
         )
     else:
         await message.edit_text(
             _card_transfer_admin_text(request), parse_mode="HTML",
-            reply_markup=_card_transfer_admin_markup(request),
+            reply_markup=_card_transfer_admin_markup(request, show_user=show_user),
         )
 
 
 async def notify_card_transfer_admins(context, request: dict):
     text = _card_transfer_admin_text(request)
-    markup = _card_transfer_admin_markup(request)
     kind = str(request.get("receipt_kind") or "")
     file_id = str(request.get("receipt_file_id") or "")
-    for admin_tg_id in effective_admin_ids():
+    for admin_tg_id in list(effective_admin_ids()) + [s for s in runtime_sales_ids() if s not in set(effective_admin_ids())]:
+        markup = _card_transfer_admin_markup(request, show_user=is_admin(admin_tg_id))
         try:
             if kind == "photo" and file_id:
                 await context.bot.send_photo(
@@ -3427,6 +3677,30 @@ async def notify_card_transfer_admins(context, request: dict):
             )
 
 
+async def _notify_card_rejection(context, tg_id: int, reason: str = "", *, request_id: int = 0) -> bool:
+    """Send the rejection notice to the user (text + reason + main menu). Never raises."""
+    try:
+        tg_id = int(tg_id or 0)
+    except Exception:
+        return False
+    if not tg_id:
+        return False
+    user_text = "❌ درخواست کارت به کارت شما رد شد."
+    if str(reason or "").strip():
+        user_text += f"\n\nعلت: {html.escape(str(reason or '').strip())}"
+    try:
+        await context.bot.send_message(
+            chat_id=tg_id, text=user_text, parse_mode="HTML",
+            reply_markup=await main_menu_keyboard(tg_id),
+        )
+        return True
+    except Exception as exc:
+        logger.warning(
+            "card transfer rejection notification failed request=%s: %s", request_id, exc
+        )
+        return False
+
+
 async def _reject_card_transfer_and_notify(
     context, request_id: int, *, admin_tg_id: int, reason: str = ""
 ) -> dict:
@@ -3436,18 +3710,7 @@ async def _reject_card_transfer_and_notify(
     )
     if not request:
         raise ValueError("درخواست کارت به کارت پیدا نشد")
-    user_text = "❌ درخواست کارت به کارت شما رد شد."
-    if str(reason or "").strip():
-        user_text += f"\n\nعلت: {html.escape(str(reason).strip())}"
-    try:
-        await context.bot.send_message(
-            chat_id=int(request.get("tg_id") or 0), text=user_text, parse_mode="HTML",
-            reply_markup=await main_menu_keyboard(int(request.get("tg_id") or 0)),
-        )
-    except Exception as exc:
-        logger.warning(
-            "card transfer rejection notification failed request=%s: %s", request_id, exc
-        )
+    await _notify_card_rejection(context, int(request.get("tg_id") or 0), reason, request_id=int(request_id))
     return request
 
 
@@ -4376,9 +4639,12 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
 
         if data == "admin_tools":
-            if not is_admin(q.from_user.id):
+            if not is_payment_admin(q.from_user.id):
                 return
             context.user_data.clear()
+            if is_sales_admin(q.from_user.id):
+                await show_sales_admin_menu(q.message, q.from_user.id)
+                return
             await show_admin_tools(q.message, q.from_user.id)
             return
 
@@ -4390,7 +4656,7 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
 
         if data == "admin_payments_menu":
-            if not is_admin(q.from_user.id):
+            if not is_payment_admin(q.from_user.id):
                 return
             context.user_data.clear()
             await show_admin_payments_menu(q.message, q.from_user.id)
@@ -5603,7 +5869,7 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 return
             await q.message.edit_text(
                 "🗑 <b>حذف بسته</b>\n\n"
-                f"{_gb_text(plan, True)} | {html.escape(_plan_duration_text(plan))} | {int(plan['price_toman']):,} تومان\n"
+                f"{_gb_text(plan, True)} | {html.escape(_plan_duration_text(plan))} | {_plan_price_label(plan, service, plan_key)}\n"
                 + (f"MikroTik: <code>{html.escape(str(plan['openvpn_profile']))}</code>\n" if service == "openvpn" else "")
                 + f"\n⚠️ بسته فقط از منوی خرید و تمدید {SERVICE_LABEL[service]} حذف می‌شود. سفارش‌های پرداخت‌شده قبلی با Snapshot خودشان محفوظ می‌مانند.",
                 parse_mode="HTML",
@@ -5730,6 +5996,63 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await show_admin_discount_codes(q.message, uid)
             return
 
+        if parts[0] == "admin_promo" and len(parts) >= 2:
+            uid = q.from_user.id
+            if not is_admin(uid):
+                return
+            sub = parts[1]
+            service = parts[2] if len(parts) >= 3 else ""
+            context.user_data.pop("awaiting", None)
+            if sub == "list":
+                await show_admin_promo_list(q.message, uid)
+                return
+            if sub == "plans" and service in {"openvpn", "v2ray"}:
+                await show_admin_promo_plans(q.message, uid, service)
+                return
+            if sub == "set" and len(parts) == 4 and service in {"openvpn", "v2ray"}:
+                await _promo_set_prompt(q.message, context, service, parts[3])
+                return
+            if sub == "clear" and len(parts) == 4 and service in {"openvpn", "v2ray"}:
+                try:
+                    plan_key = _resolve_admin_plan_ref(service, parts[3])
+                except Exception:
+                    plan_key = ""
+                row = await run_blocking(promo_module.get_promo, service, plan_key)
+                if not row:
+                    await show_admin_promo_detail(q.message, uid, service, parts[3])
+                    return
+                context.user_data["awaiting_promo_clear"] = {"service": service, "plan_key": plan_key}
+                pct = int(row.get("percent") or 0)
+                text = admin_rtl_text(
+                    f"⚠️ آیا تخفیف تبلیغاتی <b>{html.escape(plan_key)}</b> ({pct}٪) حذف شود؟"
+                )
+                await q.message.edit_text(
+                    text, parse_mode="HTML",
+                    reply_markup=InlineKeyboardMarkup([
+                        [InlineKeyboardButton("🗑 بله، حذف شود", callback_data=f"admin_promo|delok|{service}|{parts[3]}")],
+                        [InlineKeyboardButton("🔙 انصراف", callback_data=f"admin_promo|view|{service}|{parts[3]}")],
+                    ]),
+                )
+                return
+            if sub == "delok" and len(parts) == 4 and service in {"openvpn", "v2ray"}:
+                try:
+                    plan_key = _resolve_admin_plan_ref(service, parts[3])
+                except Exception:
+                    plan_key = ""
+                removed = await run_blocking(promo_module.clear_promo, service, plan_key)
+                if removed:
+                    await run_blocking(
+                        record_admin_audit, admin_tg_id=uid, action="promo_cleared",
+                        target_tg_id=0, before={"service": service, "plan_key": plan_key},
+                    )
+                await show_admin_promo_detail(q.message, uid, service, parts[3])
+                return
+            if sub == "view" and len(parts) == 4 and service in {"openvpn", "v2ray"}:
+                await show_admin_promo_detail(q.message, uid, service, parts[3])
+                return
+            await show_admin_promo_list(q.message, uid)
+            return
+
         if data == "admin_referral_settings":
             if not is_admin(q.from_user.id):
                 return
@@ -5795,23 +6118,23 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if parts[0] == "admin_cleanup_do" and len(parts) == 2:
             if not is_admin(q.from_user.id):
                 return
-            await run_admin_cleanup(q.message, q.from_user.id, parts[1])
+            await run_admin_cleanup(context, q.message, q.from_user.id, parts[1])
             return
 
         if parts[0] == "admin_card_requests" and len(parts) == 2:
-            if not is_admin(q.from_user.id):
+            if not is_payment_admin(q.from_user.id):
                 return
             await show_admin_card_requests(q.message, q.from_user.id, int(parts[1]))
             return
 
         if parts[0] == "cardview" and len(parts) == 2:
-            if not is_admin(q.from_user.id):
+            if not is_payment_admin(q.from_user.id):
                 return
             await show_admin_card_request_detail(q.message, q.from_user.id, int(parts[1]))
             return
 
         if parts[0] == "cardadm" and len(parts) == 3:
-            if not is_admin(q.from_user.id):
+            if not is_payment_admin(q.from_user.id):
                 return
             action = parts[1]
             request_id = int(parts[2])
@@ -5905,7 +6228,7 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 return
 
         if parts[0] == "admin_pending" and len(parts) == 2:
-            if not is_admin(q.from_user.id):
+            if not is_payment_admin(q.from_user.id):
                 return
             try:
                 page = int(parts[1])
@@ -5915,13 +6238,14 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
 
         if parts[0] == "admin_pending_view" and len(parts) == 2:
-            if not is_admin(q.from_user.id):
+            if not is_payment_admin(q.from_user.id):
                 return
             await show_admin_pending_detail(q.message, q.from_user.id, int(parts[1]))
             return
 
         if parts[0] in {"admin_pending_verify", "admin_pending_cancel"} and len(parts) == 2:
-            if not is_admin(q.from_user.id):
+            required_admin = is_payment_admin if parts[0] == "admin_pending_verify" else is_admin
+            if not required_admin(q.from_user.id):
                 return
             pending_id = int(parts[1])
             item = await run_blocking(get_admin_pending_payment_by_id, pending_id)
@@ -6170,7 +6494,7 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
 
         if parts[0] == "admin_tx" and len(parts) == 2:
-            if not is_admin(q.from_user.id):
+            if not is_payment_admin(q.from_user.id):
                 await safe_callback_answer(q, "دسترسی غیرمجاز", show_alert=True)
                 return
             try:
@@ -7576,7 +7900,7 @@ async def text_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if awaiting.get("kind") == "admin_card_reject_reason":
         context.user_data.pop("awaiting", None)
-        if not is_admin(update.effective_user.id):
+        if not is_payment_admin(update.effective_user.id):
             return
         try:
             await _reject_card_transfer_and_notify(
@@ -8203,6 +8527,93 @@ async def text_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         await update.message.reply_text(
             "✅ ذخیره شد." if ok else "⚠️ کد پیدا نشد.", reply_markup=back,
+        )
+        return
+
+    if awaiting.get("kind") == "admin_promo_percent":
+        uid = update.effective_user.id
+        if not is_admin(uid):
+            return
+        service = str(awaiting.get("service") or "")
+        plan_key = str(awaiting.get("plan_key") or "")
+        try:
+            pct = promo_module.parse_percent(value)
+        except promo_module.PromoError as exc:
+            context.user_data["awaiting"] = awaiting
+            await update.message.reply_text(
+                f"❌ {exc}",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(
+                    "❌ انصراف",
+                    callback_data=f"admin_promo|view|{service}|{admin_plan_ref(plan_key, service)}",
+                )]]),
+            )
+            return
+        context.user_data.pop("promo_pct", None)
+        context.user_data["promo_pct"] = {
+            "service": service, "plan_key": plan_key, "percent": pct,
+        }
+        context.user_data["awaiting"] = {"kind": "admin_promo_expiry", "service": service, "plan_key": plan_key}
+        await update.message.reply_text(
+            admin_rtl_text(
+                "📅 زمان انقضا را ارسال کنید:\n"
+                "تعداد روز از امروز (مثلاً <code>30</code>)، تاریخ میلادی (مثلاً <code>2026-12-31</code>) "
+                "یا <code>0</code> برای بدون انقضا."
+            ),
+            parse_mode="HTML",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(
+                "❌ انصراف",
+                callback_data=f"admin_promo|view|{service}|{admin_plan_ref(plan_key, service)}",
+            )]]),
+        )
+        return
+
+    if awaiting.get("kind") == "admin_promo_expiry":
+        uid = update.effective_user.id
+        if not is_admin(uid):
+            return
+        service = str(awaiting.get("service") or "")
+        plan_key = str(awaiting.get("plan_key") or "")
+        saved = dict(context.user_data.get("promo_pct") or {})
+        if str(saved.get("plan_key") or "") != plan_key or str(saved.get("service") or "") != service:
+            context.user_data.pop("promo_pct", None)
+            await update.message.reply_text("⚠️ این مرحله منقضی شده است.")
+            return
+        pct = int(saved.get("percent") or 0)
+        try:
+            expires_at = promo_module.parse_expiry(value)
+            row = await run_blocking(promo_module.set_promo, service, plan_key, pct, expires_at)
+        except promo_module.PromoError as exc:
+            context.user_data["awaiting"] = {"kind": "admin_promo_expiry", "service": service, "plan_key": plan_key}
+            await update.message.reply_text(
+                f"❌ {exc}",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(
+                    "❌ انصراف",
+                    callback_data=f"admin_promo|view|{service}|{admin_plan_ref(plan_key, service)}",
+                )]]),
+            )
+            return
+        except Exception as exc:
+            context.user_data.pop("promo_pct", None)
+            context.user_data.pop("awaiting", None)
+            await update.message.reply_text(f"❌ ذخیره نشد: {exc}")
+            return
+        context.user_data.pop("promo_pct", None)
+        context.user_data.pop("awaiting", None)
+        await run_blocking(
+            record_admin_audit, admin_tg_id=uid, action="promo_set",
+            target_tg_id=0,
+            after={"service": service, "plan_key": plan_key, "percent": pct, "expires_at": expires_at},
+        )
+        await update.message.reply_text(
+            admin_rtl_text(
+                f"✅ تخفیف تبلیغاتی برای <b>{html.escape(plan_key)}</b> تنظیم شد: <b>{pct}٪</b>\n"
+                f"انقضا: <b>{html.escape(discount_codes.format_expiry(expires_at))}</b>"
+            ),
+            parse_mode="HTML",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(
+                "🏷 مشاهده",
+                callback_data=f"admin_promo|view|{service}|{admin_plan_ref(plan_key, service)}",
+            )]]),
         )
         return
 
@@ -9170,13 +9581,25 @@ async def order_price_breakdown(
     coupon_code: str = "", action: str = "buy",
 ) -> dict:
     base_price = int(plans_for(service)[plan_key]["price_toman"])
+    # Ad-hoc per-plan promotion (automatic, no code) — first rung of the discount chain.
+    promo_percent, promo_discount = 0, 0
+    try:
+        promo_row = await run_blocking(promo_module.get_promo, service, str(plan_key))
+        if promo_row and not promo_module.is_expired(promo_row.get("expires_at")):
+            pct = int(promo_row.get("percent") or 0)
+            if 1 <= pct <= 100:
+                promo_percent = pct
+                promo_discount = (base_price * pct) // 100
+    except Exception as exc:
+        logger.warning("promo lookup failed service=%s plan=%s: %s", service, plan_key, exc)
+    after_promo = max(base_price - promo_discount, 0)
     referral_is_enabled = referral_enabled()
     discount_percent = current_referral_discount_percent() if referral_is_enabled else 0
     referral_discount = (
-        (base_price * discount_percent) // 100
+        (after_promo * discount_percent) // 100
         if referral_is_enabled and referral_code else 0
     )
-    after_referral = max(base_price - referral_discount, 0)
+    after_referral = max(after_promo - referral_discount, 0)
     coupon_discount, coupon_id, coupon_percent, coupon_normalized = 0, 0, 0, ""
     if coupon_code:
         checked = await run_blocking(
@@ -9195,6 +9618,8 @@ async def order_price_breakdown(
     gateway_toman = max(after_discount - wallet_used, 0)
     return {
         "base_price_toman": base_price,
+        "promo_percent": promo_percent,
+        "promo_discount_toman": promo_discount,
         "referral_discount_percent": discount_percent if referral_is_enabled and referral_code else 0,
         "referral_discount_toman": referral_discount,
         "after_discount_toman": after_discount,
@@ -9217,6 +9642,9 @@ def order_summary_text(
         f"📦 <b>{_vol_phrase(p)} - {_plan_duration_text(p)}</b>\n\n"
         f"💵 مبلغ اصلی: <b>{breakdown['base_price_toman']:,} تومان</b>\n"
     )
+    promo_discount = int(breakdown.get("promo_discount_toman") or 0)
+    if promo_discount:
+        text += f"🏷 تخفیف تبلیغاتی ({int(breakdown.get('promo_percent') or 0)}٪): <b>-{promo_discount:,} تومان</b>\n"
     if referral_code:
         text += f"🎟 تخفیف کد معرف: <b>-{breakdown['referral_discount_toman']:,} تومان</b>\n"
     if breakdown.get("coupon_discount_toman"):

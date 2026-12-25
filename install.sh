@@ -3,7 +3,7 @@ set -Eeuo pipefail
 
 SERVICE_NAME="account-sales-bot"
 SERVICE_USER="accountbot"
-DEFAULT_REPOSITORY_URL="https://github.com/Peymannaseri/account-sales-bot.git"
+DEFAULT_REPOSITORY_URL="https://github.com/khkhhasan/openvpn-sale-bot.git"
 REPOSITORY_URL="${ACCOUNT_SALES_BOT_REPOSITORY_URL:-$DEFAULT_REPOSITORY_URL}"
 REPOSITORY_REF="${ACCOUNT_SALES_BOT_REPOSITORY_REF:-main}"
 INSTALL_DIR="${ACCOUNT_SALES_BOT_INSTALL_DIR:-/opt/account-sales-bot}"
@@ -192,6 +192,7 @@ install_python_runtime() {
     "$INSTALL_DIR/user_admin.py" \
     "$INSTALL_DIR/account_cleanup.py" \
     "$INSTALL_DIR/discount_codes.py" \
+    "$INSTALL_DIR/promo.py" \
     "$INSTALL_DIR/tutorial_support.py" \
     "$INSTALL_DIR/services/mikrotik.py" \
     "$INSTALL_DIR/services/xui.py" \

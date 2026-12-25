@@ -71,6 +71,10 @@ def _ordered_numeric_ids(raw: str) -> tuple[int, ...]:
 ENV_ADMIN_IDS = _ordered_numeric_ids(os.getenv("ADMIN_IDS", ""))
 ROOT_ADMIN_ID = ENV_ADMIN_IDS[0] if ENV_ADMIN_IDS else 0
 
+# Sales role: payment-only admins. They see and act on card transfers /
+# pending payments, but have no access to plans, settings, servers or users.
+SALES_ADMIN_IDS = _ordered_numeric_ids(os.getenv("SALES_ADMIN_TG_IDS", ""))
+
 # Service timeouts stay in ENV; connection credentials are migrated to SQLite.
 MIKROTIK_API_TIMEOUT_SECONDS = _env_float("MIKROTIK_API_TIMEOUT_SECONDS", 5.0, 2.0, 15.0)
 

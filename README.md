@@ -1,5 +1,12 @@
 <h1 align="center">Account Sales Bot</h1>
 
+<p align="center">
+  <a href="https://github.com/khkhhasan/openvpn-sale-bot/actions/workflows/ci.yml"><img src="https://github.com/khkhhasan/openvpn-sale-bot/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/khkhhasan/openvpn-sale-bot/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
+  <img src="https://img.shields.io/badge/version-1.6.0-blue.svg" alt="Version 1.6.0">
+  <img src="https://img.shields.io/badge/python-3.10+-blue.svg" alt="Python 3.10+">
+</p>
+
 <div dir="rtl" align="right">
 
 یک ربات سبک تلگرام نوشته‌شده با Python که به User Manager میکروتیک و پنل ثنایی (3x-ui نسخه 3 به بالا) متصل می‌شود و ساخت، فروش و تمدید اکانت را به‌صورت خودکار انجام می‌دهد.
@@ -40,6 +47,8 @@
 **مدیریت**
 
 - **مدیر دوم:** مدیر اصلی با `/admin2 123456789` (حذف: `/admin2 off`) یا از «تنظیمات ربات ← مدیر دوم» یک مدیر دوم تعیین می‌کند. اعلان‌ها و بکاپ‌ها به هر دو می‌رسد و خرید هر دو رایگان ثبت می‌شود.
+- **نقش فروشنده (Sales):** آیدی‌های فروشنده را می‌توانید در فایل ENV با `SALES_ADMIN_TG_IDS` (جدا شده با ویرگول) اضافه کنید؛ بعد از ری‌استارت ربات، آن‌ها فقط به‌حساب رسیدها و سفارش‌های «در انتظار» دسترسی دارند و می‌توانند رسیدها را تأیید/رد کنند. خرید آن‌ها رایگان است اما دسترسی به بسته‌ها، تنظیمات، سرورها و کاربران ندارند. اعلان‌های کارت به کارت به آن‌ها هم می‌رسد.
+- **تخفیف تبلیطی خودکار (Ad-hoc promo):** بسته‌ای را از «بازاریابی و کیف پول ← تخفیف تبلیغاتی (خودکار)» با درصد و انقضا یا نامحدود تنظیم کنید. تخفیف خودکار برای **کل** خریدارهای آن بسته اعمال می‌شود (قبل از Referral و کد تخفیف)، بدون نیاز به کد یا ورود دستی — و در صفحهٔ خرید (قیمت نهایی با درصد) و «تخفیف تبلیغاتی» بسته به‌صراحت نمایش داده می‌شود. در چنین حالتی، قیمت‌گذاری در منوی بسته‌ها و نمایش ادمین نیز نرخ نهایی (پس از تخفیف) را نشان می‌دهد.
 
 **حجم و مصرف OpenVPN (دقیق)**
 
@@ -86,7 +95,7 @@ sudo apt install -y curl ca-certificates
 <div dir="ltr" align="left">
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Peymannaseri/account-sales-bot/main/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/khkhhasan/openvpn-sale-bot/main/install.sh | sudo bash
 ```
 
 </div>
@@ -153,7 +162,7 @@ sudo rm -rf /var/lib/account-sales-bot
 /container/envs add list=bot_envs key=BOT_TOKEN value="123456:ABC..."
 /container/envs add list=bot_envs key=ADMIN_IDS value="123456789"
 /container/mounts add list=bot-data src=/bot-data dst=/var/lib/account-sales-bot
-/container/add remote-image=ghcr.io/peymannaseri/account-sales-bot:latest interface=veth-bot envlist=bot_envs \
+/container/add remote-image=ghcr.io/khkhhasan/openvpn-sale-bot:latest interface=veth-bot envlist=bot_envs \
     mountlists=bot-data root-dir=/account-bot logging=yes start-on-boot=yes
 ```
 

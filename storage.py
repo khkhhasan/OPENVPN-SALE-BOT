@@ -309,6 +309,16 @@ def _schema(conn: sqlite3.Connection):
             action TEXT NOT NULL DEFAULT '',
             created_at TEXT NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS plan_promos (
+            service TEXT NOT NULL,
+            plan_key TEXT NOT NULL,
+            percent INTEGER NOT NULL CHECK(percent BETWEEN 1 AND 100),
+            expires_at TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY(service, plan_key)
+        );
         CREATE INDEX IF NOT EXISTS idx_discount_redemptions_code ON discount_redemptions(code_id, tg_id);
 
         CREATE TABLE IF NOT EXISTS fulfillments (
@@ -2364,6 +2374,7 @@ def admin_cleanup_apply(kind: str, *, admin_tg_id: int) -> dict:
     with _tx(immediate=True) as conn:
         plan = _cleanup_plan(conn)[kind]
         items = plan["deletable"]
+        recipients = []
         if kind == "fulfillments":
             wanted = {i["order_id"] for i in items}
             for oid in wanted:
@@ -2375,6 +2386,11 @@ def admin_cleanup_apply(kind: str, *, admin_tg_id: int) -> dict:
                             "UPDATE card_transfer_requests SET status='cancelled',updated_at=? WHERE id=?",
                             (ts, int(card["id"])),
                         )
+                        card_row = conn.execute(
+                            "SELECT tg_id FROM card_transfer_requests WHERE id=?", (int(card["id"]),)
+                        ).fetchone()
+                        recipients.append({"request_id": int(card["id"]),
+                                           "tg_id": int(card_row["tg_id"] if card_row else 0)})
                     conn.execute("DELETE FROM pending_payments WHERE authority=?", (str(card["authority"]),))
                 conn.execute("DELETE FROM fulfillments WHERE order_id=?", (oid,))
             for row in conn.execute("SELECT authority,payload_json FROM pending_payments").fetchall():
@@ -2398,6 +2414,7 @@ def admin_cleanup_apply(kind: str, *, admin_tg_id: int) -> dict:
                        WHERE id=? AND status='submitted'""",
                     (ts, int(admin_tg_id), "bulk cleanup by admin", ts, i["card_id"]),
                 )
+                recipients.append({"request_id": int(i["card_id"]), "tg_id": int(i["tg_id"])})
                 conn.execute("DELETE FROM pending_payments WHERE authority=?", (i["authority"],))
         conn.execute(
             """INSERT INTO admin_audit(admin_tg_id,target_tg_id,action,before_json,after_json,meta_json,created_at)
@@ -2411,7 +2428,7 @@ def admin_cleanup_apply(kind: str, *, admin_tg_id: int) -> dict:
                 ts,
             ),
         )
-    return {"deleted": len(items), "skipped": int(plan["skipped"])}
+    return {"deleted": len(items), "skipped": int(plan["skipped"]), "recipients": recipients}
 
 
 # -------------------- Admin user / wallet / audit --------------------
